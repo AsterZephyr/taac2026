@@ -4,7 +4,7 @@ Feature schema definition for TAAC 2026 dataset.
 Based on EDA findings from the demo dataset (1000 samples).
 All feature_ids are anonymized integers.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -28,7 +28,15 @@ USER_INT_VALUE_FIDS: tuple[int, ...] = (
 )
 USER_INT_ARRAY_FIDS: tuple[int, ...] = (5, 18, 53, 54, 67, 74)
 USER_FLOAT_ARRAY_FIDS: tuple[int, ...] = (68, 81)  # dim=256, dim=320
-USER_COMBO_FIDS: tuple[int, ...] = (69, 70, 71, 72, 73, 83, 84, 85)
+
+# Combo features: int_array + float_array paired
+# Group A (69-73): variable-length, int_array=category IDs, float_array=weights/counts
+#   -> weighted sum of ID embeddings
+USER_COMBO_WEIGHTED_FIDS: tuple[int, ...] = (69, 70, 71, 72, 73)
+# Group B (83-85): fixed 10-dim, int_array=position [1..10], float_array=embedding values
+#   -> use float_array directly as 10-dim dense vector
+USER_COMBO_DENSE_FIDS: tuple[int, ...] = (83, 84, 85)
+USER_COMBO_DENSE_DIM: int = 10  # fixed dimension for fids 83-85
 
 # Item features
 ITEM_INT_VALUE_FIDS: tuple[int, ...] = (
@@ -64,6 +72,17 @@ ITEM_SEQ = SeqSchema(
 
 ALL_SEQ_SCHEMAS = (ACTION_SEQ, CONTENT_SEQ, ITEM_SEQ)
 
+# Non-timestamp feature IDs per sequence (used for multi-feature event encoding)
+ACTION_SEQ_SPARSE_FIDS: tuple[int, ...] = tuple(
+    fid for fid in ACTION_SEQ.feature_ids if fid != ACTION_SEQ.timestamp_fid
+)
+CONTENT_SEQ_SPARSE_FIDS: tuple[int, ...] = tuple(
+    fid for fid in CONTENT_SEQ.feature_ids if fid != CONTENT_SEQ.timestamp_fid
+)
+ITEM_SEQ_SPARSE_FIDS: tuple[int, ...] = tuple(
+    fid for fid in ITEM_SEQ.feature_ids if fid != ITEM_SEQ.timestamp_fid
+)
+
 # ---------- Label ----------
 
 LABEL_POSITIVE_ACTION_TYPE = 2  # CVR target (from EDA: action_type=2 is conversion)
@@ -92,10 +111,27 @@ SPARSE_CARDINALITIES: dict[int, int] = {
     36: 65536, 37: 4096, 38: 262144, 39: 8192, 49: 2097152,
     40: 131072, 42: 32, 43: 16, 44: 1024, 45: 4096,
     46: 8192, 47: 8192, 48: 32,
+    # Combo weighted feature IDs (category IDs within the int_array)
+    69: 16, 70: 64, 71: 64, 72: 512, 73: 1024,
+    # Int array features (multi-value sparse)
+    5: 8, 18: 1024, 53: 8, 54: 16, 67: 4, 74: 16,
+    # Item int_array
+    14: 4096,
 }
 
 # Dense feature dimensions
 DENSE_DIMS: dict[int, int] = {
     68: 256,
     81: 320,
+}
+
+# Combo weighted features: max number of IDs per feature
+COMBO_WEIGHTED_MAX_LEN: dict[int, int] = {
+    69: 8, 70: 16, 71: 16, 72: 64, 73: 64,
+}
+
+# Int array features: max array length
+INT_ARRAY_MAX_LEN: dict[int, int] = {
+    5: 4, 18: 16, 53: 4, 54: 8, 67: 4, 74: 4,
+    14: 16,  # item int_array
 }
