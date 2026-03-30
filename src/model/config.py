@@ -1,0 +1,69 @@
+"""
+Model configuration for OneTrans-style unified backbone.
+
+All hyperparameters centralized here for easy tuning.
+Designed with buffer for future changes (e.g., different seq strategies,
+new feature types, HyFormer-style mixing).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass
+class OneTransConfig:
+    """Configuration for OneTrans model."""
+
+    # --- Embedding ---
+    sparse_embed_dim: int = 16  # per-feature embedding dimension
+    hidden_dim: int = 128  # unified token dimension D
+
+    # --- Unified Tokenizer ---
+    # Auto-Split: concat all NS feature embeddings -> MLP -> split into K tokens
+    num_ns_tokens: int = 8  # number of NS tokens after Auto-Split
+    # Sequence event projection
+    seq_event_proj: bool = True  # project multi-feature events to hidden_dim
+
+    # --- Transformer ---
+    num_layers: int = 4
+    num_heads: int = 4
+    ffn_mult: int = 4  # FFN hidden dim = hidden_dim * ffn_mult
+    dropout: float = 0.1
+
+    # --- Mixed Parameterization ---
+    # S-tokens: shared Q/K/V/FFN across all S-tokens
+    # NS-tokens: per-token independent Q/K/V/FFN
+    mixed_param: bool = True
+
+    # --- Pyramid Stack ---
+    # Linearly reduce S-token query count across layers
+    pyramid: bool = True
+    pyramid_min_seq_queries: int = 16  # minimum S-queries at the deepest layer
+
+    # --- Sequence lengths ---
+    max_action_len: int = 128
+    max_content_len: int = 64
+    max_item_len: int = 64
+
+    # --- Readout ---
+    readout_dims: tuple[int, ...] = (128, 64)
+
+    # --- Training ---
+    learning_rate: float = 1e-3
+    weight_decay: float = 1e-5
+    batch_size: int = 32
+    epochs: int = 10
+
+    # --- Flexibility hooks ---
+    # Switch between sequence strategies (for future HyFormer-style experiments)
+    seq_strategy: str = "merge"  # "merge" (OneTrans) or "independent" (HyFormer)
+    # Switch feature interaction module (for future experiments)
+    fi_module: str = "self_attention"  # "self_attention" or "mlp_mixer"
+
+    @property
+    def ffn_dim(self) -> int:
+        return self.hidden_dim * self.ffn_mult
+
+    @property
+    def total_max_seq_len(self) -> int:
+        return self.max_action_len + self.max_content_len + self.max_item_len
