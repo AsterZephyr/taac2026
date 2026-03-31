@@ -6,6 +6,7 @@ Key design from OneTrans:
   - NS-tokens: per-token independent Q/K/V and FFN (heterogeneous features)
   - Causal mask: S sees past S only; NS sees all S + past NS
   - Pyramid: reduce S-token query count per layer (keys/values unchanged)
+  - RoPE: rotary position embedding applied to S-tokens only
 """
 from __future__ import annotations
 
@@ -16,6 +17,68 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from src.model.config import OneTransConfig
+
+
+# ---------------------------------------------------------------------------
+# Rotary Position Embedding (RoPE)
+# ---------------------------------------------------------------------------
+
+class RotaryPositionEmbedding(nn.Module):
+    """
+    Rotary Position Embedding (RoPE).
+
+    Applied only to S-tokens (sequential events have positional order).
+    NS-tokens are unordered, so they skip RoPE.
+    """
+
+    def __init__(self, dim: int, base: float = 10000.0, max_len: int = 4096):
+        super().__init__()
+        inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2).float() / dim))
+        self.register_buffer("inv_freq", inv_freq)
+        self._build_cache(max_len)
+
+    def _build_cache(self, max_len: int):
+        t = torch.arange(max_len, dtype=self.inv_freq.dtype)
+        freqs = torch.outer(t, self.inv_freq)  # (max_len, dim/2)
+        cos_cache = freqs.cos()
+        sin_cache = freqs.sin()
+        self.register_buffer("cos_cache", cos_cache, persistent=False)
+        self.register_buffer("sin_cache", sin_cache, persistent=False)
+
+    def forward(self, q: torch.Tensor, k: torch.Tensor, offset: int = 0):
+        """
+        Apply RoPE to q and k.
+
+        Args:
+            q, k: (B, H, L, head_dim) -- only the S-token portion
+            offset: position offset (for pyramid query subsets)
+        Returns:
+            rotated q, k with same shape
+        """
+        L = q.size(2)
+        hd = q.size(3)
+        cos = self.cos_cache[offset:offset + L, :hd // 2]  # (L, hd/2)
+        sin = self.sin_cache[offset:offset + L, :hd // 2]
+
+        # Reshape for broadcast: (1, 1, L, hd/2)
+        cos = cos.unsqueeze(0).unsqueeze(0)
+        sin = sin.unsqueeze(0).unsqueeze(0)
+
+        q_rot = _apply_rotary(q, cos, sin)
+        k_rot = _apply_rotary(k, cos, sin)
+        return q_rot, k_rot
+
+
+def _apply_rotary(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    """Apply rotary embedding: split into pairs, rotate, merge."""
+    # x: (B, H, L, D) -> split last dim into (D/2, 2)
+    x1 = x[..., 0::2]  # even indices
+    x2 = x[..., 1::2]  # odd indices
+    # Rotate
+    out1 = x1 * cos - x2 * sin
+    out2 = x1 * sin + x2 * cos
+    # Interleave back
+    return torch.stack([out1, out2], dim=-1).flatten(-2)
 
 
 class RMSNorm(nn.Module):
@@ -130,6 +193,7 @@ class MixedMultiHeadAttention(nn.Module):
         attn_mask: torch.Tensor,
         num_ns: int,
         query_indices: torch.Tensor | None = None,
+        rope: RotaryPositionEmbedding | None = None,
     ) -> torch.Tensor:
         """
         Args:
@@ -138,13 +202,24 @@ class MixedMultiHeadAttention(nn.Module):
             num_ns: number of NS tokens
             query_indices: if Pyramid, which S-token indices to use as queries
                            None means all tokens are queries
+            rope: optional RoPE module to apply to S-token Q/K
         Returns:
             (B, N_q, D) if query_indices is not None, else (B, N, D)
         """
         B, N, D = x.shape
+        H = self.num_heads
+        hd = self.head_dim
 
         q, k, v = self._compute_qkv(x, num_ns)
         # q, k, v: (B, H, N, hd)
+
+        # Apply RoPE to S-tokens only (positions num_ns onwards)
+        if rope is not None and num_ns < N:
+            q_ns, q_s = q[:, :, :num_ns], q[:, :, num_ns:]
+            k_ns, k_s = k[:, :, :num_ns], k[:, :, num_ns:]
+            q_s, k_s = rope(q_s, k_s)
+            q = torch.cat([q_ns, q_s], dim=2)
+            k = torch.cat([k_ns, k_s], dim=2)
 
         # If pyramid: select only certain queries
         if query_indices is not None:
@@ -258,6 +333,7 @@ class OneTransBlock(nn.Module):
         attn_mask: torch.Tensor,
         num_ns: int,
         query_indices: torch.Tensor | None = None,
+        rope: RotaryPositionEmbedding | None = None,
     ) -> torch.Tensor:
         """
         Args:
@@ -265,6 +341,7 @@ class OneTransBlock(nn.Module):
             attn_mask: causal attention mask
             num_ns: NS token count
             query_indices: pyramid query subset (or None for all)
+            rope: optional RoPE module
         Returns:
             (B, N_q, D) where N_q = len(query_indices) or N
         """
@@ -272,7 +349,7 @@ class OneTransBlock(nn.Module):
         if query_indices is not None:
             # Attention with subset queries
             normed = self.norm1(x)
-            attn_out = self.attn(normed, attn_mask, num_ns, query_indices)
+            attn_out = self.attn(normed, attn_mask, num_ns, query_indices, rope)
             # Residual: only for the queried positions
             x_selected = x[:, query_indices]
             x_out = x_selected + attn_out
@@ -280,7 +357,7 @@ class OneTransBlock(nn.Module):
             x_out = x_out + self.ffn(self.norm2(x_out), num_ns)
         else:
             # Standard: all tokens are queries
-            x_out = x + self.attn(self.norm1(x), attn_mask, num_ns)
+            x_out = x + self.attn(self.norm1(x), attn_mask, num_ns, rope=rope)
             x_out = x_out + self.ffn(self.norm2(x_out), num_ns)
 
         return x_out
@@ -301,6 +378,19 @@ class PyramidStack(nn.Module):
         self.blocks = nn.ModuleList(
             [OneTransBlock(config) for _ in range(config.num_layers)]
         )
+
+        # Positional encoding
+        self.rope = None
+        if config.pos_encoding == "rope":
+            self.rope = RotaryPositionEmbedding(
+                dim=config.hidden_dim // config.num_heads,
+                base=config.rope_base,
+                max_len=config.total_max_seq_len + 64,
+            )
+        elif config.pos_encoding == "learnable":
+            self.pos_emb = nn.Embedding(
+                config.total_max_seq_len + 64, config.hidden_dim
+            )
 
     def _build_causal_mask(
         self, num_ns: int, num_s: int, device: torch.device
@@ -374,9 +464,15 @@ class PyramidStack(nn.Module):
         device = tokens.device
 
         # We maintain full KV but subset queries via pyramid
-        # To simplify, we keep full token tensor and re-select each layer.
         # The causal mask is built once for the full sequence.
         full_causal_mask = self._build_causal_mask(num_ns, num_s, device)
+
+        # Apply learnable positional embedding to S-tokens (additive)
+        # RoPE is applied inside attention, not here
+        if self.config.pos_encoding == "learnable":
+            pos_ids = torch.arange(num_s, device=device)
+            tokens = tokens.clone()
+            tokens[:, num_ns:] = tokens[:, num_ns:] + self.pos_emb(pos_ids)
 
         x = tokens
         for i, block in enumerate(self.blocks):
@@ -392,7 +488,7 @@ class PyramidStack(nn.Module):
                 # Full causal mask + padding
                 layer_mask = full_causal_mask.unsqueeze(0) & mask.unsqueeze(1)  # (B, N, N)
 
-            x_out = block(x, layer_mask, num_ns, query_indices)
+            x_out = block(x, layer_mask, num_ns, query_indices, self.rope)
 
             if query_indices is not None:
                 # Update only the queried positions, but for next layer

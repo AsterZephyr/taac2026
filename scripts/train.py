@@ -62,6 +62,8 @@ def build_model(args) -> nn.Module:
             max_content_len=args.max_content_len,
             max_item_len=args.max_item_len,
             seq_strategy=args.seq_strategy,
+            pos_encoding=args.pos_encoding,
+            backbone=args.backbone,
         )
         return OneTrans(config)
     else:
@@ -185,6 +187,8 @@ def main():
     parser.add_argument("--no-pyramid", action="store_true")
     parser.add_argument("--pyramid-min-queries", type=int, default=16)
     parser.add_argument("--seq-strategy", type=str, default="merge", choices=["merge", "independent"])
+    parser.add_argument("--pos-encoding", type=str, default="rope", choices=["rope", "learnable", "none"])
+    parser.add_argument("--backbone", type=str, default="onetrans", choices=["onetrans", "hyformer"])
     # Training
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -241,6 +245,7 @@ def main():
     if args.model == "onetrans":
         print(f"  hidden_dim={args.hidden_dim}, layers={args.num_layers}, heads={args.num_heads}")
         print(f"  ns_tokens={args.num_ns_tokens}, mixed_param={not args.no_mixed_param}, pyramid={not args.no_pyramid}")
+        print(f"  backbone={args.backbone}, pos_encoding={args.pos_encoding}")
 
     optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     criterion = nn.BCEWithLogitsLoss()

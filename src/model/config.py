@@ -54,11 +54,18 @@ class OneTransConfig:
     batch_size: int = 32
     epochs: int = 10
 
+    # --- Positional Encoding ---
+    pos_encoding: str = "rope"  # "rope", "learnable", or "none"
+    rope_base: float = 10000.0  # RoPE base frequency
+
     # --- Flexibility hooks ---
     # Switch between sequence strategies (for future HyFormer-style experiments)
     seq_strategy: str = "merge"  # "merge" (OneTrans) or "independent" (HyFormer)
-    # Switch feature interaction module (for future experiments)
-    fi_module: str = "self_attention"  # "self_attention" or "mlp_mixer"
+    # Switch backbone type
+    backbone: str = "onetrans"  # "onetrans" or "hyformer"
+    # HyFormer specific
+    mixer_expansion: int = 4  # MLP-Mixer hidden expansion factor
+    cross_attn_heads: int = 4  # cross-attention heads in HyFormer
 
     @property
     def ffn_dim(self) -> int:

@@ -2,7 +2,11 @@
 OneTrans: Unified model combining tokenizer, transformer backbone, and readout.
 
 Full pipeline:
-  batch -> UnifiedTokenizer -> PyramidStack -> Readout -> logits
+  batch -> UnifiedTokenizer -> Backbone -> Readout -> logits
+
+Supports two backbones (config.backbone):
+  - "onetrans": PyramidStack with mixed parameterization + causal attention
+  - "hyformer": HyFormerStack with cross-attention + MLP-Mixer
 """
 from __future__ import annotations
 
@@ -11,16 +15,28 @@ import torch.nn as nn
 
 from src.model.config import OneTransConfig
 from src.model.tokenizer import UnifiedTokenizer
-from src.model.transformer import PyramidStack
+
+
+def _build_backbone(config: OneTransConfig) -> nn.Module:
+    if config.backbone == "onetrans":
+        from src.model.transformer import PyramidStack
+        return PyramidStack(config)
+    elif config.backbone == "hyformer":
+        from src.model.hyformer import HyFormerStack
+        return HyFormerStack(config)
+    else:
+        raise ValueError(f"Unknown backbone: {config.backbone}")
 
 
 class OneTrans(nn.Module):
     """
-    OneTrans-style unified model for CVR prediction.
+    Unified model for CVR prediction.
 
     Supports config-driven switching between:
-      - Mixed vs shared parameterization
-      - Pyramid vs flat stack
+      - OneTrans vs HyFormer backbone
+      - Mixed vs shared parameterization (OneTrans only)
+      - Pyramid vs flat stack (OneTrans only)
+      - RoPE vs learnable vs no positional encoding
       - Merge vs independent sequence strategy
     """
 
@@ -28,7 +44,7 @@ class OneTrans(nn.Module):
         super().__init__()
         self.config = config
         self.tokenizer = UnifiedTokenizer(config)
-        self.backbone = PyramidStack(config)
+        self.backbone = _build_backbone(config)
 
         # Readout: pool all output tokens -> MLP -> scalar
         layers: list[nn.Module] = []
@@ -53,7 +69,6 @@ class OneTrans(nn.Module):
         output = self.backbone(tokens, mask, num_ns)  # (B, N_out, D)
 
         # Readout: mean pool over valid tokens
-        # For pyramid output, all tokens are valid (they were selected)
         out_mean = output.mean(dim=1)  # (B, D)
 
         return self.readout(out_mean).squeeze(-1)  # (B,)
