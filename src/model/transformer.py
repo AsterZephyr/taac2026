@@ -375,9 +375,18 @@ class PyramidStack(nn.Module):
     def __init__(self, config: OneTransConfig):
         super().__init__()
         self.config = config
-        self.blocks = nn.ModuleList(
-            [OneTransBlock(config) for _ in range(config.num_layers)]
-        )
+
+        # Block ensemble: N parallel blocks per layer, averaged
+        ensemble = config.block_ensemble
+        if ensemble > 1:
+            self.blocks = nn.ModuleList([
+                nn.ModuleList([OneTransBlock(config) for _ in range(ensemble)])
+                for _ in range(config.num_layers)
+            ])
+        else:
+            self.blocks = nn.ModuleList(
+                [OneTransBlock(config) for _ in range(config.num_layers)]
+            )
 
         # Positional encoding
         self.rope = None
@@ -396,30 +405,53 @@ class PyramidStack(nn.Module):
         self, num_ns: int, num_s: int, device: torch.device
     ) -> torch.Tensor:
         """
-        Build causal attention mask.
+        Build attention mask based on config.mask_mode.
 
         Token order: [NS_0, ..., NS_{K-1}, S_0, ..., S_{L-1}]
 
-        Rules:
-          - S_i can attend to S_j where j <= i (causal among S)
-          - S_i can NOT attend to any NS token
-          - NS_i can attend to ALL S tokens
-          - NS_i can attend to NS_j where j <= i (causal among NS)
+        Modes:
+          "causal4" (default):
+            - S_i -> S_j where j <= i (causal among S)
+            - S_i -> CANNOT see any NS token
+            - NS_i -> ALL S tokens
+            - NS_i -> NS_j where j <= i (causal among NS)
+          "bimask":
+            - S_i -> S_j where j <= i (causal among S)
+            - S_i -> CAN see ALL NS tokens (key change)
+            - NS_i -> ALL S + ALL NS tokens (fully open)
+          "full":
+            - All tokens see all tokens (ablation only)
         """
         N = num_ns + num_s
+        mode = self.config.mask_mode
+
+        if mode == "full":
+            return torch.ones(N, N, dtype=torch.bool, device=device)
+
         mask = torch.zeros(N, N, dtype=torch.bool, device=device)
 
-        # NS-NS: causal
-        for i in range(num_ns):
-            mask[i, :i + 1] = True
+        if mode == "bimask":
+            # NS: fully open (sees all NS + all S)
+            mask[:num_ns, :] = True
 
-        # NS-S: NS can see all S
-        mask[:num_ns, num_ns:] = True
+            # S: can see all NS + causal among S
+            mask[num_ns:, :num_ns] = True
+            for i in range(num_s):
+                si = num_ns + i
+                mask[si, num_ns:si + 1] = True
+        else:
+            # "causal4" -- original 4-rule mask
+            # NS-NS: causal
+            for i in range(num_ns):
+                mask[i, :i + 1] = True
 
-        # S-S: causal
-        for i in range(num_s):
-            si = num_ns + i
-            mask[si, num_ns:si + 1] = True
+            # NS-S: NS can see all S
+            mask[:num_ns, num_ns:] = True
+
+            # S-S: causal (S cannot see NS)
+            for i in range(num_s):
+                si = num_ns + i
+                mask[si, num_ns:si + 1] = True
 
         return mask  # (N, N)
 
@@ -475,7 +507,8 @@ class PyramidStack(nn.Module):
             tokens[:, num_ns:] = tokens[:, num_ns:] + self.pos_emb(pos_ids)
 
         x = tokens
-        for i, block in enumerate(self.blocks):
+        ensemble = self.config.block_ensemble
+        for i, layer in enumerate(self.blocks):
             query_indices = self._get_pyramid_queries(i, num_ns, num_s)
 
             if query_indices is not None:
@@ -488,7 +521,13 @@ class PyramidStack(nn.Module):
                 # Full causal mask + padding
                 layer_mask = full_causal_mask.unsqueeze(0) & mask.unsqueeze(1)  # (B, N, N)
 
-            x_out = block(x, layer_mask, num_ns, query_indices, self.rope)
+            if ensemble > 1:
+                # Run N parallel blocks, average outputs
+                outs = [block(x, layer_mask, num_ns, query_indices, self.rope)
+                        for block in layer]
+                x_out = torch.stack(outs).mean(dim=0)
+            else:
+                x_out = layer(x, layer_mask, num_ns, query_indices, self.rope)
 
             if query_indices is not None:
                 # Update only the queried positions, but for next layer

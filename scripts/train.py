@@ -64,6 +64,8 @@ def build_model(args) -> nn.Module:
             seq_strategy=args.seq_strategy,
             pos_encoding=args.pos_encoding,
             backbone=args.backbone,
+            block_ensemble=args.block_ensemble,
+            mask_mode=args.mask_mode,
         )
         return OneTrans(config)
     else:
@@ -189,6 +191,11 @@ def main():
     parser.add_argument("--seq-strategy", type=str, default="merge", choices=["merge", "independent"])
     parser.add_argument("--pos-encoding", type=str, default="rope", choices=["rope", "learnable", "none"])
     parser.add_argument("--backbone", type=str, default="onetrans", choices=["onetrans", "hyformer"])
+    # Block ensemble & mask mode (from OneTrans_Pytorch)
+    parser.add_argument("--block-ensemble", type=int, default=1, help="parallel blocks per layer (1=off)")
+    parser.add_argument("--mask-mode", type=str, default="causal4",
+                        choices=["causal4", "bimask", "full"],
+                        help="attention mask mode: causal4(default), bimask(S sees NS), full(ablation)")
     # Training
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -246,6 +253,7 @@ def main():
         print(f"  hidden_dim={args.hidden_dim}, layers={args.num_layers}, heads={args.num_heads}")
         print(f"  ns_tokens={args.num_ns_tokens}, mixed_param={not args.no_mixed_param}, pyramid={not args.no_pyramid}")
         print(f"  backbone={args.backbone}, pos_encoding={args.pos_encoding}")
+        print(f"  mask_mode={args.mask_mode}, block_ensemble={args.block_ensemble}")
 
     optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     criterion = nn.BCEWithLogitsLoss()

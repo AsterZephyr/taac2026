@@ -40,6 +40,17 @@ class OneTransConfig:
     pyramid: bool = True
     pyramid_min_seq_queries: int = 16  # minimum S-queries at the deepest layer
 
+    # --- Block Ensemble ---
+    # Run N parallel OneTransBlocks per layer and average outputs (width scaling)
+    # Inspired by OneTrans_Pytorch MultiOneTransBlock
+    block_ensemble: int = 1  # 1 = single block (default), >1 = ensemble
+
+    # --- Attention Mask Mode ---
+    # "causal4": original 4-rule mask (S sees past S only, S cannot see NS)
+    # "bimask": S can see NS + past S; NS fully open (sees all)
+    # "full": all tokens see all tokens (ablation only)
+    mask_mode: str = "causal4"
+
     # --- Sequence lengths ---
     max_action_len: int = 128
     max_content_len: int = 64
